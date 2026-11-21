@@ -21,9 +21,14 @@ before it is configured. A patch that no longer applies stops the build.
 
 | Patch | What it changes |
 | --- | --- |
+| `extension-tab.patch` | The tab an extension opens with `chrome.tabs.create` is the page the application shows. A browser an application hosts in its own views has no tab strip, so Chromium put such a tab in a Chrome window of its own; Magnetite hid that window, loaded the address again in a tab of its own and closed it, and the extension was left with the id of a closed tab. With the patch the tab becomes a popup browser of the page the extension API chose: the client is asked in `CefLifeSpanHandler::OnBeforePopup` with `popup_id` -1 (no popup of a page has it) and the disposition saying whether the tab is in front, and gets the tab's view in `CefBrowserViewDelegate::OnPopupBrowserViewCreated`, where it has to put the view in a window at once. Returning true from `OnBeforePopup` leaves the tab to Chromium as before. The CEF API stays as it is. A change to Chromium too (`patch/patches/magnetite_extension_tab.patch`, added by this patch). The same code on every platform; not built or tried on any yet. |
 | `extension-views-excluded.patch` | Extension popups, side panels, background pages and offscreen documents are hosted by Chrome and never get a CEF browser. CEF waited for one all the same, which delayed every extension popup; with the patch it does not. |
+| `extension-window-type.patch` | To extensions, a page's window is a "normal" window. CEF makes the browser an application hosts in its own views as one of Chromium's popup type, to leave out Chrome's controls, and the extension API passed that on: `chrome.windows` called every such window "popup", and `chrome.tabs.query({windowType: "normal"})` found no tab. An extension that looks for the active tab that way (Dark Reader) took the page for `about:blank`. With the patch such a browser counts as "normal"; a window an extension opens with `chrome.windows.create({type: "popup"})` stays "popup". A change to Chromium (`patch/patches/magnetite_extension_window_type.patch`, added by this patch). The same code on every platform; not built or tried on any yet. |
+| `rounded-corners.patch` | A window with a parent can have round corners, as Magnetite's pages have on macOS. CEF has no call for it, and a page is a window of its own, so nothing inside the page can round it. With the patch `CefWindow::SetThemeColor` with the colour id -1 (no colour has it) takes the radius in DIP in place of a colour, 0 for square corners, and sets it on the layer of the window, which cuts everything the window shows, anti-aliased. A frameless window with a parent is made translucent, so the parent shows outside the corners. The CEF API stays as it is. Under X11 the corners need a compositing window manager. Linux only. |
+| `tab-capture-state.patch` | Tells the client when a page starts or stops sharing a tab (`getDisplayMedia` with a tab as the source), so Magnetite can mark the shared tab. CEF has no callback for it. Chrome's tab-sharing UI registers the shared tab as mirrored while it is shared; the patch passes each change to the shared tab's client through `CefClient::OnProcessMessageReceived`, as the message `magnetite.tab-capture` with one bool argument and `PID_BROWSER` as its source, which no renderer's message has. The CEF API stays as it is, so the bindings need no change. The same code on every platform; not built or tried on any yet. |
 | `wayland-child-windows.patch` | Under Wayland, a window with a parent is a subsurface of that parent, which keeps its place in it; Magnetite's pages are such windows. CEF made it a toplevel and set it up with X11 calls, the last of which stops the program under Wayland. With the patch those calls run under X11 only. Linux only. |
 | `wayland-frameless.patch` | Under Wayland, a frameless window asks the compositor to leave its frame to the window (client-side decorations). CEF removed the frame on Windows and X11 only, so compositors such as COSMIC and KDE drew their title bar above Magnetite's own. Applies after `wayland-child-windows.patch`, whose `UsesX11()` it uses. Linux only. |
+| `webauthn-keychain-group.patch` | The Touch ID authenticator for passkeys keeps its credentials in a keychain access group, and runs only in an app entitled to that group. Chromium names the group at build time after its own team and bundle identifier, which an app that embeds the framework cannot be entitled to. With the patch the group is the running app's application identifier (the `com.apple.application-identifier` entitlement of its signature) with `.webauthn`; an app signed without that entitlement gets Chromium's group as before, and no Touch ID authenticator. A change to Chromium (`patch/patches/magnetite_webauthn_keychain_group.patch`, added by this patch). macOS only. |
 | `window-reparent.patch` | A window with a parent can get another one: each time it is shown, CEF asks its delegate for the parent again (`GetParentWindow`) and moves the window there. Magnetite moves a page from one of its windows to another this way, without loading it again. The move itself is Chromium's (`views::Widget::Reparent`), on every platform. Under Wayland it stopped before the page's subsurface, which is now made again in the new parent; that needs a change to Chromium (`patch/patches/magnetite_wayland_reparent.patch`, added by this patch). Applies after `wayland-child-windows.patch`, whose `UsesX11()` it uses. Made for Linux; macOS and Windows are untested. |
 
 Every archive names the patches it was built with in
@@ -40,6 +45,8 @@ the same version gets a revision, `156.0.15-2`), with:
   for macOS on Apple silicon, laid out like the official one on CEF's CDN;
 - `cef_binary_<version>_linux64_minimal.tar.bz2`: the same for Linux on
   x86_64;
+- `cef_binary_<version>_windows64_minimal.tar.bz2`: the same for Windows on
+  x86_64, with one difference ("Windows, built on Linux");
 - each one's SHA-256 (`.sha256`);
 - provenance attestations signed by GitHub, when the workflow built them.
 
@@ -79,12 +86,21 @@ and the build itself, by building that commit again.
 Actions → Build CEF → Run workflow on `main`, with the full CEF version, as
 CEF names its archives (`156.0.15+gcf671c0+chromium-156.0.8078.80`).
 
+The Chromium version in it is the one that gets built. Usually it is the one
+the CEF commit was made for. For a Chromium security release that CEF has not
+followed yet, name the newer Chromium version of the same branch with the
+newest CEF commit (`156.0.30+g6028375+chromium-156.0.8078.100`) and, as the
+CEF version has a release already, a revision. CEF's patches are put onto
+that Chromium version; if one does not apply, the build stops and CEF has to
+follow first. The release notes say which Chromium version CEF was made for.
+
 The run then waits for approval: its jobs start once a reviewer of the
 environment `build` (Settings → Environments) approved it on the run's page.
 
-It builds both platforms at once, each in one job on a machine of our own
-(below), and publishes one release once both are done. A failed platform
-holds the release back. A platform's tree (Chromium with its git history,
+It builds the three platforms, each in one job on a machine of our own
+(below; Windows on the Linux machine, after or before the Linux build), and
+publishes one release once all are done. A failed platform holds the release
+back. A platform's tree (Chromium with its git history,
 CEF, the build output) stays on its machine, so a run does only what changed
 since the last one:
 
@@ -112,9 +128,10 @@ was made, re-running the publish job finds the release and passes.
 Chromium's Debian sysroot, `use_sysroot=true is_cfi=false`) and adds:
 
 - `proprietary_codecs=true ffmpeg_branding=Chrome`: H.264, AAC and HEVC.
-- `media_use_openh264=false`: no OpenH264 software encoder; Macs encode
-  H.264 in hardware. This also turns off WebRTC's software H.264, so on
-  Linux WebRTC sends VP8/VP9.
+  With them Chromium also builds the OpenH264 encoder
+  (`media_use_openh264`, `rtc_use_h264`). WebRTC needs it to send H.264 at
+  all: without it, it does not offer the hardware encoder either (seen: a
+  screen shared in a Microsoft Teams call did not arrive).
 - `symbol_level=0`: no debug symbols.
 - `treat_warnings_as_errors=false`: a newer macOS SDK than Chromium was
   tested with must not stop the build.
@@ -152,6 +169,70 @@ tools/build-cef.sh publish-local      # create the release
 
 Build releases only on a machine you would trust with Magnetite's signing
 key: what it builds ends up in every Magnetite release.
+
+## Windows, built on Linux
+
+The workflow builds CEF for Windows on x86_64 on our Linux runner, with
+Chromium's cross build (`docs/win_cross.md` in Chromium). CEF itself supports
+building for Windows on Windows only.
+
+What takes long runs on our runner, what is quick and needs Windows on
+GitHub's:
+
+1. **toolchain**, on GitHub's Windows runner, when "toolchain" is ticked:
+   installs the Windows SDK Chromium asks for, packages it and the image's
+   Visual Studio 2026 with depot_tools' `package_from_installed.py`, and
+   hands the package to the next job as an encrypted artifact. Tick it for
+   the first run on a runner; the package then stays on the Linux runner
+   (`~/cef-windows64-toolchain`) until Chromium asks for another toolchain,
+   which stops the build with a message.
+2. **build-windows**, on our Linux runner: checks out a tree of its own
+   (`~/cef-windows64`, another 200 GB), builds with `target_os="win"` and
+   makes the distribution.
+3. **check-windows**, on GitHub's Windows runner: loads the distribution's
+   `libcef.dll`; without that there is no release. Whether CEF works, only
+   Magnetite shows.
+
+It needs:
+
+- the repository secret `WIN_TOOLCHAIN_KEY`, any long random text
+  (`openssl rand -base64 32`). Artifacts of a public repository are open to
+  everyone, and Microsoft's files are not ours to give away, so the package
+  travels encrypted and its artifact is deleted after a day;
+- on the Linux runner `openssl`, `fusermount` and FUSE 2's library
+  `libfuse.so.2` (the package `libfuse2t64` or `libfuse2` on Debian and
+  Ubuntu, `fuse-libs` on Fedora, `fuse2` on Arch; FUSE 3 alone is not
+  enough): Chromium mounts the Windows SDK in a folder that ignores case.
+
+CEF's tools take the platform from the machine they run on.
+`patches/cross/host-is-not-the-target.patch`, applied in a cross build only,
+lets `tools/build-cef.sh` name it instead; with it CEF writes the GN args it
+writes on Windows. The archive's patch list leaves it out.
+
+Those args (CDM host verification, the CDM's storage ID, RLZ) are for Windows
+and macOS only, and GN gives them to the toolchain of the building machine
+too, where Chromium refuses them. `patches/cross/host-toolchain-args.patch`
+switches them off there, as Chromium's own defaults do.
+
+A cross build has no V8 context snapshot, so the installer's archive takes
+V8's plain snapshot as an input without naming the target that makes it, and
+GN stops. `patches/cross/installer-snapshot-dep.patch` names it, as later
+Chromium versions do.
+
+For the same reason the archive holds `snapshot_blob.bin` where CEF's own
+Windows archive holds `v8_context_snapshot.bin`
+(`patches/cross/distrib-plain-snapshot.patch`): an app has to ship that file
+next to `libcef.dll` instead.
+
+Known or open:
+
+- Chromium's cross build leaves out its assembler files, so Crashpad cannot
+  report crashes (`docs/win_cross.md`).
+- Whether Microsoft's licence lets us copy the runner's Visual Studio
+  Enterprise to a machine of ours is not checked.
+- By hand, on the Linux machine, with a package from `win-toolchain` in
+  `~/cef-windows64-toolchain/<toolchain hash>/`:
+  `CEF_TARGET=windows64 tools/build-cef.sh local`.
 
 ## Our own machines as runners
 
