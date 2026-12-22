@@ -99,7 +99,7 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef378d0297b 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..14dcbcd080dde9c4e665621dbd926568fb9b4222 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
 @@ -4,29 +4,49 @@
@@ -162,7 +162,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  #endif
  
  constexpr gfx::Size ExtensionPopup::kMinSize;
-@@ -55,6 +78,169 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+@@ -55,6 +78,172 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
    return g_last_popup_for_testing;
  }
  
@@ -233,10 +233,13 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  return gfx::Vector2d(x - rect.x(), y - rect.y());
 +}
 +
-+// Magnetite: whether a floating popup's title row shows only while the
-+// pointer is over it. That needs the pointer's and the windows' places on
-+// screen, which Wayland does not tell: there the title row always shows.
-+bool TitleRowFollowsPointer() {
++// Magnetite: whether the pointer's and the windows' places on screen are
++// known, which Wayland does not tell. Without them a floating popup's title
++// row always shows instead of only while the pointer is over the popup, and
++// the popup follows its page's window instead of keeping its place on
++// screen: there a place on screen is one in the page's frame window, wherever
++// the compositor shows that.
++bool ScreenPlacesKnown() {
 +#if BUILDFLAG(IS_OZONE)
 +  return ui::OzonePlatform::GetInstance()
 +      ->GetPlatformProperties()
@@ -332,7 +335,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  // static
  void ExtensionPopup::ShowPopup(
      BrowserWindowInterface* browser,
-@@ -73,6 +259,20 @@ void ExtensionPopup::ShowPopup(
+@@ -73,6 +262,20 @@ void ExtensionPopup::ShowPopup(
             views::BubbleFrameView::PreferredArrowAdjustment::kMirror,
             base::NotFatalUntil::M162);
  
@@ -353,7 +356,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  #if defined(USE_AURA)
    gfx::NativeView native_view = popup->GetWidget()->GetNativeView();
    wm::SetWindowVisibilityAnimationType(
-@@ -91,6 +291,13 @@ ExtensionPopup::~ExtensionPopup() {
+@@ -91,6 +294,13 @@ ExtensionPopup::~ExtensionPopup() {
    if (g_last_popup_for_testing == this) {
      g_last_popup_for_testing = nullptr;
    }
@@ -367,7 +370,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  }
  
  gfx::Size ExtensionPopup::CalculatePreferredSize(
-@@ -117,6 +324,33 @@ void ExtensionPopup::AddedToWidget() {
+@@ -117,6 +327,33 @@ void ExtensionPopup::AddedToWidget() {
    CHECK_EQ(radii.upper_left(), radii.upper_right());
    CHECK_EQ(radii.lower_left(), radii.lower_right());
  
@@ -401,7 +404,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    const bool contents_has_rounded_corners =
        extension_view_->holder()->SetNativeViewCornerRadii(radii);
    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
-@@ -128,7 +362,107 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
+@@ -128,7 +365,112 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
    return extension_view_;
  }
  
@@ -426,7 +429,12 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  // Magnetite: a floating popup keeps its page's place on screen, whatever
 +  // size it takes and whether its title row shows above it or not: at its
 +  // corner until the user moves it, then where they put it. It moves only
-+  // to stay on its display.
++  // to stay on its display. Under Wayland it keeps its place from its page
++  // window's corner instead, through every move and size change of that
++  // window (the anchor widget's bounds changes call this).
++  if (!ScreenPlacesKnown()) {
++    FollowPage();
++  }
 +  if (place_) {
 +    bounds.set_origin(*place_ - ContentsOffset());
 +  } else if (corner_) {
@@ -509,7 +517,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
    extension_registry_observation_.Reset();
-@@ -136,6 +470,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
+@@ -136,6 +478,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
    extension_view_ = nullptr;
    host_.reset();
    browser_ = nullptr;
@@ -520,7 +528,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  }
  
  void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
-@@ -146,6 +484,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -146,6 +492,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
      return;
    }
  
@@ -532,7 +540,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    // Close the popup on the activation of any widget in the anchor widget tree,
    // unless if the extension is blocked by DevTools inspection or JS dialogs.
    // We cannot close the popup on deactivation because the user may want to
-@@ -171,10 +514,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +522,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -620,7 +628,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +683,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +691,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -628,7 +636,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +719,29 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +727,29 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -642,7 +650,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +        {.title = gfx::Insets::TLBR(kTitleRowPadding, kTitleRowSide,
 +                                    kTitleRowPadding, kTitleRowPadding)});
 +    SetTitle(base::UTF8ToUTF16(host_->extension()->name()));
-+    const bool title_row = !TitleRowFollowsPointer();
++    const bool title_row = !ScreenPlacesKnown();
 +    SetShowTitle(title_row);
 +    SetShowCloseButton(title_row);
 +    set_draggable(title_row);
@@ -658,7 +666,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +779,23 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +787,23 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -667,7 +675,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  if (floating_) {
 +    raised_ = NextRaise();
 +    PlaceFloatingPopup();
-+    if (TitleRowFollowsPointer()) {
++    if (ScreenPlacesKnown()) {
 +      pointer_timer_.Start(FROM_HERE, base::Milliseconds(100), this,
 +                           &ExtensionPopup::FollowPointer);
 +    }
@@ -683,7 +691,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +876,179 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +884,204 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
@@ -751,7 +759,32 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  }
 +  corner_ = Corner{point, at_right_,
 +                   moved_before ? std::nullopt : std::optional(page)};
++  page_bounds_ = page;
 +  SizeToContents();
++}
++
++void ExtensionPopup::FollowPage() {
++  views::Widget* page_widget = anchor_widget_observation_.GetSource();
++  if (!page_widget || !page_bounds_) {
++    return;
++  }
++  // The corner it opened at moved by this much: its page's window moved, or
++  // changed its size on the side of that corner.
++  const gfx::Rect page = page_widget->GetWindowBoundsInScreen();
++  const gfx::Vector2d moved =
++      at_right_ ? page.top_right() - page_bounds_->top_right()
++                : page.origin() - page_bounds_->origin();
++  page_bounds_ = page;
++  if (corner_) {
++    corner_->point += moved;
++    // Kept inside the page's window as it is now.
++    if (corner_->area) {
++      corner_->area = page;
++    }
++  }
++  if (place_) {
++    *place_ += moved;
++  }
 +}
 +
 +void ExtensionPopup::HideWithPage() {
@@ -864,7 +897,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  BEGIN_METADATA(ExtensionPopup)
  END_METADATA
 diff --git chrome/browser/ui/views/extensions/extension_popup.h chrome/browser/ui/views/extensions/extension_popup.h
-index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48dd3bc989 100644
+index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..5908a67232df546abb4aa1b2e2bc36fe3ac21fd4 100644
 --- chrome/browser/ui/views/extensions/extension_popup.h
 +++ chrome/browser/ui/views/extensions/extension_popup.h
 @@ -5,9 +5,13 @@
@@ -941,7 +974,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
  
    // ExtensionViewViews::Container:
    gfx::Size GetMinBounds() override;
-@@ -137,6 +175,99 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -137,6 +175,108 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
    // Handles a signal from the extension host to close.
    void HandleCloseExtensionHost(extensions::ExtensionHost* host);
  
@@ -950,6 +983,11 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
 +  // the user last moved the extension's popup to, a step away from each
 +  // floating popup already there.
 +  void PlaceFloatingPopup();
++
++  // Magnetite: under Wayland, moves the popup's corner and the place the
++  // user moved it to along with the corner of its page's window it opened
++  // at, as that window moves or changes its size (`page_bounds_`).
++  void FollowPage();
 +
 +  // Magnetite: `bounds` of the size the popup takes now, at its corner
 +  // (`corner_`) and inside the page's window it opened in.
@@ -1000,6 +1038,10 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
 +  // the user moves it to is kept from that corner (`RememberPlace`).
 +  bool at_right_ = false;
 +
++  // Magnetite: the bounds of the page's window the popup was last placed
++  // for (`FollowPage`).
++  std::optional<gfx::Rect> page_bounds_;
++
 +  // Magnetite: where a floating popup's page is on screen once it was moved;
 +  // until then its corner places it. The title row shows above
 +  // that place.
@@ -1041,7 +1083,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
    raw_ptr<BrowserWindowInterface> browser_;
  
    // The contained host for the view.
-@@ -166,6 +297,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -166,6 +306,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
        anchor_widget_observation_{this};
  
    base::WeakPtrFactory<ExtensionPopup> deferred_close_weak_ptr_factory_;
